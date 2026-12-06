@@ -1,13 +1,38 @@
-"""Supervisor API client for managing the Snapserver addon."""
+"""Supervisor API client for managing the Snapserver addon.
+
+Goes through Home Assistant's own Supervisor client instead of calling the API
+with SUPERVISOR_TOKEN. Since HA 2026.12, Core reaches the Supervisor over a
+Unix socket where the Supervisor identifies the caller by the socket itself;
+Core's token over TCP still works but raises a "Deprecated use of the
+Supervisor API token" repair and is slated for removal in 2027.6.0.
+
+Verified against:
+- core homeassistant/components/hassio/handler.py @ 2026.12.0
+  (SupervisorConnection.auth_headers, get_supervisor_connection,
+  get_supervisor_client)
+- supervisor supervisor/api/middleware/security.py @ 2026.12.0
+  (token_validation -> _report_tcp_api_request)
+- aiohasupervisor addons.py @ 0.11.0 (addon_info raises
+  SupervisorNotFoundError when not installed; set_addon_options; restart_addon)
+The add-on calls used here exist from HA 2024.11.0 (aiohasupervisor 0.2.1) on;
+aiohasupervisor 0.1.0 (HA 2024.10) has no set_addon_options.
+"""
 
 from __future__ import annotations
 
-import os
+import asyncio
 from typing import Any
 
-import aiohttp
+from aiohasupervisor import SupervisorError
+from aiohasupervisor.models import AddonsOptions
+
+from homeassistant.components.hassio import get_supervisor_client
+from homeassistant.core import HomeAssistant
 
 from .const import ADDON_SLUG, LOGGER
+
+# A restart normally takes a few seconds; never hang a service call on it.
+RESTART_TIMEOUT_SECONDS = 60
 
 
 class SupervisorApiError(Exception):
@@ -15,67 +40,48 @@ class SupervisorApiError(Exception):
 
 
 class SupervisorClient:
-    """Client to interact with the HA Supervisor API."""
+    """Read, write and restart the Snapserver addon through the Supervisor."""
 
-    def __init__(self) -> None:
+    def __init__(self, hass: HomeAssistant) -> None:
         """Initialize the client."""
-        self._base_url = f"http://{os.environ.get('SUPERVISOR', '172.30.32.2')}"
-        self._token = os.environ.get("SUPERVISOR_TOKEN", "")
-
-    @property
-    def _headers(self) -> dict[str, str]:
-        """Return auth headers."""
-        return {"Authorization": f"Bearer {self._token}"}
+        self._client = get_supervisor_client(hass)
 
     async def get_addon_options(self) -> dict[str, Any]:
         """Get current addon options."""
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                f"{self._base_url}/addons/{ADDON_SLUG}/info",
-                headers=self._headers,
-            ) as resp:
-                if resp.status != 200:
-                    raise SupervisorApiError(
-                        f"Failed to get addon info: {resp.status}"
-                    )
-                data = await resp.json()
-                return data.get("data", {}).get("options", {})
+        try:
+            info = await self._client.addons.addon_info(ADDON_SLUG)
+        except SupervisorError as err:
+            raise SupervisorApiError(f"Failed to get addon info: {err}") from err
+        return dict(info.options)
 
     async def set_addon_options(self, options: dict[str, Any]) -> None:
         """Update addon options."""
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                f"{self._base_url}/addons/{ADDON_SLUG}/options",
-                headers=self._headers,
-                json={"options": options},
-            ) as resp:
-                if resp.status != 200:
-                    text = await resp.text()
-                    raise SupervisorApiError(
-                        f"Failed to set addon options: {resp.status} {text}"
-                    )
+        try:
+            await self._client.addons.set_addon_options(
+                ADDON_SLUG, AddonsOptions(config=options)
+            )
+        except SupervisorError as err:
+            raise SupervisorApiError(f"Failed to set addon options: {err}") from err
         LOGGER.info("Updated Snapserver addon options: %s", options)
 
     async def restart_addon(self) -> None:
         """Restart the Snapserver addon."""
         LOGGER.info("Restarting Snapserver addon...")
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                f"{self._base_url}/addons/{ADDON_SLUG}/restart",
-                headers=self._headers,
-                timeout=aiohttp.ClientTimeout(total=60),
-            ) as resp:
-                if resp.status != 200:
-                    text = await resp.text()
-                    raise SupervisorApiError(
-                        f"Failed to restart addon: {resp.status} {text}"
-                    )
+        try:
+            async with asyncio.timeout(RESTART_TIMEOUT_SECONDS):
+                await self._client.addons.restart_addon(ADDON_SLUG)
+        except (SupervisorError, TimeoutError) as err:
+            raise SupervisorApiError(f"Failed to restart addon: {err!r}") from err
         LOGGER.info("Snapserver addon restarted")
 
     async def is_addon_installed(self) -> bool:
-        """Check if the Snapserver addon is installed."""
+        """Check if the Snapserver addon is installed.
+
+        addon_info raises SupervisorNotFoundError (a SupervisorError) for an
+        addon that is not installed, so that lands here as False too.
+        """
         try:
             await self.get_addon_options()
-            return True
-        except (SupervisorApiError, aiohttp.ClientError):
+        except SupervisorApiError:
             return False
+        return True

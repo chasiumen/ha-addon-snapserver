@@ -87,7 +87,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: SnapserverControlConfigEntry
 ) -> bool:
     """Set up Snapserver Control from a config entry."""
-    client = SupervisorClient()
+    client = SupervisorClient(hass)
 
     try:
         installed = await client.is_addon_installed()
