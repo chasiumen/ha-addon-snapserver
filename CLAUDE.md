@@ -175,6 +175,19 @@ rebuild and restart that drops every client mid-stream.
 Note `snapserver/config.yaml` also has an uncommitted edit (`buffer_ms: int` →
 `int(500,10000)`), which looks intentional and correct — it matches the documented range.
 
+### ISSUE 4: "Deprecated use of the Supervisor API token" repair — FIXED
+**Problem:** on HA 2026.12 the Supervisor raised this repair for
+`/addons/24c8c63c_snapserver/info`. `supervisor.py` read `SUPERVISOR_TOKEN` and called the
+Supervisor over TCP itself. Core now talks to the Supervisor over a Unix socket, and Core's token
+over TCP is still accepted but reported (supervisor `api/middleware/security.py` @ 2026.12.0,
+`token_validation` → `_report_tcp_api_request`); removal is slated for 2027.6.0.
+
+**Fix:** `supervisor.py` wraps HA's own client, `homeassistant.components.hassio.get_supervisor_client`
+(core `hassio/handler.py` @ 2026.12.0), via aiohasupervisor's `addons.addon_info` /
+`set_addon_options(AddonsOptions(config=...))` / `restart_addon`. The manifest depends on `hassio`.
+Minimum HA is 2024.11.0 (`hacs.json`): aiohasupervisor 0.1.0 in HA 2024.10 has no
+`set_addon_options`. `tests/test_supervisor.py` covers the call shapes and error mapping.
+
 ## Planned: Server-Side Audio Quality Controls via HA Entities
 
 ### Goal

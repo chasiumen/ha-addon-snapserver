@@ -103,10 +103,24 @@ echo "--- supervisor.py ---"
 
 SUPERVISOR="$COMP_DIR/supervisor.py"
 
-if grep -q 'SUPERVISOR_TOKEN' "$SUPERVISOR"; then
-    pass "supervisor.py uses SUPERVISOR_TOKEN"
+# Core's SUPERVISOR_TOKEN over TCP is deprecated (Supervisor 2026.12 raises a
+# repair; removal slated for 2027.6.0) -- go through HA's own client instead.
+if grep -q 'os.environ' "$SUPERVISOR"; then
+    fail "supervisor.py must not read SUPERVISOR_TOKEN from the environment (deprecated)"
 else
-    fail "supervisor.py missing SUPERVISOR_TOKEN"
+    pass "supervisor.py does not read SUPERVISOR_TOKEN"
+fi
+
+if grep -q 'get_supervisor_client' "$SUPERVISOR"; then
+    pass "supervisor.py uses HA's get_supervisor_client"
+else
+    fail "supervisor.py should use homeassistant.components.hassio.get_supervisor_client"
+fi
+
+if grep -q '"hassio"' "$MANIFEST"; then
+    pass "manifest depends on hassio"
+else
+    fail "manifest missing hassio dependency (needed for get_supervisor_client)"
 fi
 
 for method in get_addon_options set_addon_options restart_addon is_addon_installed; do
@@ -447,7 +461,7 @@ done
 if [ -z "$PYTHON" ]; then
     echo "  SKIP: python not found, skipping rpc/coordinator tests"
 else
-    for suite in test_rpc.py test_coordinator.py test_entities.py test_ma_client.py test_config_flow.py; do
+    for suite in test_rpc.py test_coordinator.py test_entities.py test_ma_client.py test_config_flow.py test_supervisor.py; do
         if "$PYTHON" "$SCRIPT_DIR/$suite" > /tmp/snapserver_$suite.log 2>&1; then
             pass "$suite"
         else

@@ -137,7 +137,7 @@ class SnapserverControlConfigFlow(ConfigFlow, domain=DOMAIN):
             host = user_input[CONF_RPC_HOST]
             port = user_input[CONF_RPC_PORT]
 
-            client = SupervisorClient()
+            client = SupervisorClient(self.hass)
             if not await client.is_addon_installed():
                 errors["base"] = "addon_not_found"
             elif not await SnapcastRpcClient.async_test_connection(host, port):
